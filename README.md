@@ -2,7 +2,7 @@
 
 An always-on agent that looks after a GitHub repo. It sleeps until something happens, does one short piece of work, and asks before it says anything in public.
 
-> **Status: work in progress.** Everything below works and is tested. With a real model, it reproduced six of six planted bugs in a very small library and made no false claim on six mistaken reports. It has not posted to a real GitHub repo yet. Results, including the weak ones, are in [caretaker-evals](https://github.com/manojnaiduyandrapu/caretaker-evals).
+> **Status: work in progress.** Everything below works and is tested. With a real model, it reproduced six of six planted bugs in a very small library and made no false claim on six mistaken reports. It has also handled one real issue on a private GitHub repo, from report to approved comment. Results, including the weak ones, are in [caretaker-evals](https://github.com/manojnaiduyandrapu/caretaker-evals).
 
 ## Try it
 
@@ -91,7 +91,7 @@ GITHUB_WRITE_TOKEN= uv run --env-file .env caretaker investigator    # refuses t
 
 ## Known limits
 
-- The Claude calls have been run for real in the evals. Posting to GitHub has only been tested against canned responses.
+- Real GitHub use so far is one issue and one comment. The webhook for it was delivered by hand, because the API was not reachable from the internet.
 - A comment could still be posted twice if GitHub accepts it but doesn't list it by the time of the retry.
 - Edits to an issue are ignored. Only new issues, new comments and closing count.
 - The investigator needs access to Docker, which is powerful. The model never gets that access: it can only read files in the container, run one test file, or finish.
