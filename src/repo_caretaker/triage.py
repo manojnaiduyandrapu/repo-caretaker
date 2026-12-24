@@ -47,6 +47,7 @@ class Answer:
     decision: Decision | None
     cost_usd: Decimal
     error: str | None = None
+    served_by: str | None = None
 
 
 class Model(Protocol):
@@ -97,8 +98,9 @@ def _cost(settings: Settings, tokens_in: int, tokens_out: int) -> Decimal:
 
 
 class ClaudeModel:
-    def __init__(self, settings: Settings):
+    def __init__(self, settings: Settings, system: str = SYSTEM):
         self._settings = settings
+        self._system = system
         # Two attempts of 45 s fit inside the 120 s lease.
         self._client = anthropic.Anthropic(timeout=45, max_retries=1)
         self._schema = anthropic.transform_schema(Decision)
@@ -107,7 +109,7 @@ class ClaudeModel:
         response = self._client.messages.create(
             model=self._settings.model,
             max_tokens=MAX_TOKENS,
-            system=SYSTEM,
+            system=self._system,
             output_config={
                 "effort": "low",
                 "format": {"type": "json_schema", "schema": self._schema},
@@ -116,13 +118,16 @@ class ClaudeModel:
         )
         usage = response.usage
         cost = _cost(self._settings, usage.input_tokens, usage.output_tokens)
+        served_by = response.model
         if response.stop_reason != "end_turn":
-            return Answer(None, cost, f"model stopped early: {response.stop_reason}")
+            error = f"model stopped early: {response.stop_reason}"
+            return Answer(None, cost, error, served_by)
         text = "".join(b.text for b in response.content if b.type == "text")
         try:
-            return Answer(Decision.model_validate_json(text), cost)
+            return Answer(Decision.model_validate_json(text), cost, served_by=served_by)
         except ValidationError as e:
-            return Answer(None, cost, f"answer did not match the schema: {e.error_count()} errors")
+            error = f"answer did not match the schema: {e.error_count()} errors"
+            return Answer(None, cost, error, served_by)
 
 
 class ScriptedModel:
