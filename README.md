@@ -2,7 +2,7 @@
 
 An always-on agent that looks after a GitHub repo. It sleeps until something happens, does one short piece of work, and asks before it says anything in public.
 
-> **Status: work in progress.** The always-on core and the bug-reproducing sandbox work and are tested, and a first run with a real model reproduced six of six planted bugs in a very small library, and made no false claim on six mistaken reports. It has not posted to a real GitHub repo yet. Results and their limits are in [caretaker-evals](https://github.com/manojnaiduyandrapu/caretaker-evals).
+> **Status: work in progress.** Everything below works and is tested. With a real model, it reproduced six of six planted bugs in a very small library and made no false claim on six mistaken reports. It has not posted to a real GitHub repo yet. Results, including the weak ones, are in [caretaker-evals](https://github.com/manojnaiduyandrapu/caretaker-evals).
 
 ## Try it
 
@@ -57,13 +57,13 @@ The crashes are tested by killing real processes with `SIGKILL`: see [tests/test
 
 ## Design decisions
 
-- **Issue text is hostile until proven otherwise.** The worker reads it, so the worker has no GitHub token and refuses to start if given the write token. The model can only pick from four actions, and code checks its answer.
+- **Issue text is hostile until proven otherwise.** The worker and the investigator read it, so neither has a GitHub token, and both refuse to start if given the write token. When sorting an issue, the model can only pick from four actions, and code checks its answer.
 - **Code written by the model runs only in a locked container.** It has no network, no secrets, a read-only file system, a user without rights, and limits on time, memory, processes and disk. [tests/test_sandbox.py](tests/test_sandbox.py) tries to break each of these.
 - **The model can't just say it reproduced a bug.** Its test has to fail in the sandbox, then fail again in a fresh container. A failing test can still be a wrong test, so you see it before it is posted.
 - **Staying quiet is a real outcome.** It is recorded with a reason, so it can be measured later.
 - **A person approves every public comment.** Notes to the owner go to one issue they choose, without approval.
 - **Each issue has a spending cap,** checked before a model call using the most that call could cost.
-- **Plain Postgres instead of a workflow engine.** The inbox, timers and outbox are small enough to read in one sitting, which is the point of this project.
+- **Plain Postgres for the always-on part.** The inbox, timers and outbox are small enough to read in one sitting, which is the point of this project. LangGraph is used only inside an investigation, where saving every step of a loop is what it does well.
 
 ## Run it on your own repo
 
@@ -104,5 +104,5 @@ GITHUB_WRITE_TOKEN= uv run --env-file .env caretaker investigator    # refuses t
 ```bash
 docker compose up -d --wait postgres
 uv sync
-uv run pytest
+uv run pytest    # the sandbox tests start real containers
 ```
