@@ -2,7 +2,7 @@
 
 An always-on agent that looks after a GitHub repo. It sleeps until something happens, does one short piece of work, and asks before it says anything in public.
 
-> With a real model, it reproduced six of six planted bugs in a very small library and made no false claim on six mistaken reports. It has also handled one real issue on a private GitHub repo, from report to approved comment. Results, including the weak ones, are in [caretaker-evals](https://github.com/manojnaiduyandrapu/caretaker-evals).
+> With a real model, it reproduced six of six planted bugs in a very small library and made no false claim on six mistaken reports. It has also handled [one real GitHub issue](https://github.com/manojnaiduyandrapu/tinycache/issues/1), from report to approved comment. Results, including the weak ones, are in [caretaker-evals](https://github.com/manojnaiduyandrapu/caretaker-evals).
 
 ## Try it
 
