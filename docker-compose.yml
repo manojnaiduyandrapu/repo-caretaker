@@ -1,0 +1,68 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: caretaker
+      POSTGRES_PASSWORD: caretaker
+      POSTGRES_DB: caretaker
+    ports: ["127.0.0.1:5544:5432"]
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U caretaker"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+  # docker compose run --rm demo
+  demo:
+    build: .
+    profiles: [demo]
+    command: ["replay", "scenarios/first_week.yaml"]
+    environment: &db
+      DATABASE_URL: postgresql://caretaker:caretaker@postgres:5432/caretaker
+    depends_on: &ready
+      postgres: { condition: service_healthy }
+
+  # docker compose --profile live up
+  # Each process gets only the secrets it needs. The worker never sees the write token.
+  api:
+    build: .
+    profiles: [live]
+    command: ["api"]
+    ports: ["127.0.0.1:8000:8000"]
+    environment:
+      <<: *db
+      HOST: 0.0.0.0
+      GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
+      CARETAKER_ADMIN_TOKEN: ${CARETAKER_ADMIN_TOKEN:-}
+      ALLOWED_REPOS: ${ALLOWED_REPOS:-}
+      CONTROL_ISSUE: ${CONTROL_ISSUE:-0}
+    depends_on: *ready
+    restart: unless-stopped
+  worker:
+    build: .
+    profiles: [live]
+    command: ["worker"]
+    environment:
+      <<: *db
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ALLOWED_REPOS: ${ALLOWED_REPOS:-}
+      CONTROL_ISSUE: ${CONTROL_ISSUE:-0}
+      MAX_USD_PER_ISSUE: ${MAX_USD_PER_ISSUE:-0.50}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    depends_on: *ready
+    restart: unless-stopped
+  outbox:
+    build: .
+    profiles: [live]
+    command: ["outbox"]
+    environment:
+      <<: *db
+      GITHUB_WRITE_TOKEN: ${GITHUB_WRITE_TOKEN:-}
+      ALLOWED_REPOS: ${ALLOWED_REPOS:-}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    depends_on: *ready
+    restart: unless-stopped
+
+volumes:
+  pgdata:
