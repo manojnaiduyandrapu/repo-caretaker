@@ -2,7 +2,7 @@
 
 An always-on agent that looks after a GitHub repo. It sleeps until something happens, does one short piece of work, and asks before it says anything in public.
 
-> **Status: work in progress.** The always-on core and the bug-reproducing sandbox work and are tested, and a first run with a real model reproduced six of six planted bugs in a very small library. It has not posted to a real GitHub repo yet. Results and their limits are in [caretaker-evals](https://github.com/manojnaiduyandrapu/caretaker-evals).
+> **Status: work in progress.** The always-on core and the bug-reproducing sandbox work and are tested, and a first run with a real model reproduced six of six planted bugs in a very small library, and made no false claim on six mistaken reports. It has not posted to a real GitHub repo yet. Results and their limits are in [caretaker-evals](https://github.com/manojnaiduyandrapu/caretaker-evals).
 
 ## Try it
 
@@ -86,7 +86,7 @@ To reproduce bugs, also build a sandbox image from a checkout of your repo (Pyth
 
 ```bash
 uv run caretaker sandbox your-name/your-repo ../your-repo    # again whenever the code changes
-uv run --env-file .env caretaker investigator
+GITHUB_WRITE_TOKEN= uv run --env-file .env caretaker investigator    # refuses to start with the write token
 ```
 
 ## Known limits
