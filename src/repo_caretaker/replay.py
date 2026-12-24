@@ -10,11 +10,12 @@ from pathlib import Path
 
 import yaml
 
-from . import approvals, ingest, outbox, timers, worker
+from . import approvals, ingest, investigator, outbox, timers, worker
 from .clock import ReplayClock
 from .config import Settings
 from .db import Conn
 from .github import FakeGitHub
+from .sandbox import ScriptedSandbox
 from .triage import Decision, ScriptedModel
 
 SECRET = "replay-secret"
@@ -55,6 +56,15 @@ def run(conn: Conn, base: Settings, scenario: dict, day_seconds: float = 0, show
     start = scenario["start"].astimezone(UTC)
     clock = ReplayClock(start, day_seconds)
     model, github = scripted_model(scenario), FakeGitHub(conn)
+    investigating = investigator.ScriptedInvestigator(
+        {
+            f"github:{s['id']}": s["investigator_does"]
+            for s in scenario["steps"]
+            if "investigator_does" in s
+        }
+    )
+    sandbox = ScriptedSandbox(scenario["sandbox"])
+    investigator.setup(conn)
     timers.schedule_summary(conn, repo, start)
     result = Result()
     seen = 0
@@ -64,6 +74,10 @@ def run(conn: Conn, base: Settings, scenario: dict, day_seconds: float = 0, show
         busy = True
         while busy:
             busy = worker.tick(conn, settings, clock, model)
+            busy = (
+                investigator.run_once(conn, settings, clock, investigating, lambda _: sandbox)
+                or busy
+            )
             busy = outbox.send_once(conn, settings, clock, github) or busy
         done = conn.execute(
             """select id, happened_at, subject, kind, outcome, reason, status, last_error

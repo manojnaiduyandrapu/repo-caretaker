@@ -16,10 +16,10 @@ SINCE = datetime(2026, 1, 5, tzinfo=UTC)
 ROOT = Path(__file__).parent.parent
 
 
-def test_first_week_scenario(conn):
-    result = replay.run(conn, BASE, replay.load(ROOT / "scenarios/first_week.yaml"))
+def test_first_week_scenario(conn, settings):
+    result = replay.run(conn, settings, replay.load(ROOT / "scenarios/first_week.yaml"))
     assert result.problems == []
-    assert len(result.rows) == 15
+    assert len(result.rows) == 17
 
 
 @pytest.mark.parametrize("args", [["status"], ["approvals"], ["approve", "3"]])

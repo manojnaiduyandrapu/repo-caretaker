@@ -6,6 +6,17 @@ control_issue: 1
 start: 2026-01-05T09:00:00Z
 last_day: 18
 
+# What the sandbox returns. The real one runs the test in a container.
+sandbox:
+  files: { src/tinycache/__init__.py: "class Cache: ..." }
+  test_run:
+    result: failed
+    output: |
+      test_report.py:7: in test_get_after_clear_returns_default
+          assert c.get("a") is None
+      E   KeyError: 'a'
+      1 failed in 0.01s
+
 steps:
   # A vague bug report. GitHub delivers it three times.
   - { day: 0, time: "10:00", id: d1, deliveries: 3, issue: 12, reporter: ana, title: "Cache is broken",
@@ -19,13 +30,19 @@ steps:
   - { day: 1, time: "09:15", id: d2, issue: 13, reporter: ben, title: "get() raises KeyError after clear()",
       body: "v0.3.1. c = Cache(); c.set('a', 1); c.clear(); c.get('a') raises KeyError.",
       model_says: { type: bug, priority: high, duplicate_of: null, action: investigate, reply: null,
-        reason: "It has a version and exact steps." } }
+        reason: "It has a version and exact steps." },
+      investigator_does: [
+        { read_file: { path: src/tinycache/__init__.py } },
+        { run_test: { code: "from tinycache import Cache\n\n\ndef test_get_after_clear_returns_default():\n    c = Cache()\n    c.set(\"a\", 1)\n    c.clear()\n    assert c.get(\"a\") is None\n" } },
+        { finish: { outcome: reproduced,
+            summary: "Thanks, I can reproduce this. `clear()` empties the values but not the expiry times, so `get()` looks for a value that is gone." } } ] }
 
   # A thank-you needs no answer.
   - { day: 1, time: "11:00", id: d3, issue: 13, reporter: ben, title: "get() raises KeyError after clear()",
       author: cy, comment: "Same here, thanks for reporting!",
       model_says: { type: bug, priority: high, duplicate_of: null, action: stay_quiet, reply: null,
         reason: "A +1 with no new information." } }
+  - { day: 1, time: "12:00", decide: approve }
 
   # One failed build may be a flake. Two in a row is worth a note.
   - { day: 2, time: "14:00", id: d4, ci: tests, conclusion: failure }
@@ -50,7 +67,9 @@ expect_events:
   - [issue_opened, asked_approval]
   - [approval_decided, sending]
   - [issue_opened, queued_investigation]
+  - [investigation_finished, asked_approval]
   - [issue_comment, stayed_quiet]
+  - [approval_decided, sending]
   - [ci_finished, stayed_quiet]
   - [ci_finished, told_maintainer]
   - [ci_finished, stayed_quiet]
@@ -64,4 +83,4 @@ expect_events:
   - [weekly_summary, stayed_quiet]
 
 # Issue 1 is the control issue, where the agent leaves notes for the maintainer.
-expect_comments_on: [12, 1, 1, 12]
+expect_comments_on: [12, 13, 1, 1, 12]

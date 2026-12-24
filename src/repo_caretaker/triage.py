@@ -62,7 +62,8 @@ class Model(Protocol):
     def triage(self, event_key: str, prompt: str) -> Answer: ...
 
 
-def build_prompt(item: dict, event: dict, known_issues: list[dict]) -> str:
+def trim_thread(item: dict) -> tuple[str, list[dict], int]:
+    """Returns the body, the newest comments that fit, and how many older ones were left out."""
     thread = list(item["thread"])
     dropped = 0
     while thread and len(json.dumps(thread)) > MAX_THREAD_CHARS:
@@ -71,6 +72,11 @@ def build_prompt(item: dict, event: dict, known_issues: list[dict]) -> str:
     body = item["body"]
     if len(body) > MAX_THREAD_CHARS:
         body = body[:MAX_THREAD_CHARS] + "\n[cut: the issue body is longer than this]"
+    return body, thread, dropped
+
+
+def build_prompt(item: dict, event: dict, known_issues: list[dict]) -> str:
+    body, thread, dropped = trim_thread(item)
     newest = {"kind": event["kind"]}
     if event["kind"] == "issue_comment":
         comment = event["payload"]["comment"]

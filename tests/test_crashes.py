@@ -8,9 +8,9 @@ import time
 from pathlib import Path
 
 import pytest
-from conftest import issue_payload
+from conftest import StubModel, issue_payload
 
-from repo_caretaker import approvals
+from repo_caretaker import approvals, investigator, worker
 from repo_caretaker.clock import RealClock
 from repo_caretaker.github import FakeGitHub
 
@@ -57,3 +57,24 @@ def test_outbox_killed_after_posting_does_not_post_twice(conn, settings, send):
     assert len(FakeGitHub(conn).comments()) == 1
     row = conn.execute("select status, attempts from outbox").fetchone()
     assert row == {"status": "sent", "attempts": 2}
+
+
+@pytest.mark.parametrize(
+    ("crash_at", "calls_after_restart"),
+    [
+        ("after_investigation_call", 2),
+        ("after_tool", 2),
+        ("before_investigation_commit", 0),
+    ],
+)
+def test_killed_investigator(conn, settings, send, crash_at, calls_after_restart):
+    send(issue_payload(), delivery="inv")
+    worker.run_once(conn, settings, StubModel(action="investigate", reply=None))
+    investigator.setup(conn)
+    # The script has three model calls. It continues where it stopped and pays for none twice.
+    out = crash_then_restart("investigator", settings, crash_at)
+    assert out.startswith(f"worked=True model_calls={calls_after_restart} ")
+    calls = conn.execute("select 1 from model_calls where key like 'investigation:%'").fetchall()
+    assert len(calls) == 3
+    run("worker", settings)
+    assert [a["purpose"] for a in approvals.pending(conn)] == ["report"]

@@ -1,10 +1,12 @@
 """HTTP entry point: GitHub webhooks, and approvals for the maintainer."""
 
 import hmac
+from importlib.resources import files
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import Response
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 from pydantic import BaseModel
@@ -12,6 +14,18 @@ from pydantic import BaseModel
 from . import approvals, ingest
 from .clock import RealClock
 from .config import Settings
+
+PAGE_FILES = {
+    "/": ("page.html", "text/html"),
+    "/page.js": ("page.js", "text/javascript"),
+    "/page.css": ("page.css", "text/css"),
+}
+# Drafts hold strangers' text. Even if some got into the page as HTML, it could not run.
+PAGE_HEADERS = {
+    "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; "
+    "connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff",
+}
 
 
 class DecisionBody(BaseModel):
@@ -39,6 +53,11 @@ def create_app(settings: Settings) -> FastAPI:
         with pool.connection() as conn:
             conn.execute("select 1")
         return {"ok": True}
+
+    for path, (name, media_type) in PAGE_FILES.items():
+        content = (files("repo_caretaker") / "static" / name).read_text()
+        page = Response(content, media_type=media_type, headers=PAGE_HEADERS)
+        app.get(path, include_in_schema=False)(lambda page=page: page)
 
     @app.post("/webhooks/github", status_code=202)
     async def webhook(

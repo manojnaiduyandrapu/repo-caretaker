@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 from psycopg.types.json import Jsonb
 
-from . import timers
+from . import reports, spending, timers
 from .clock import Clock
 from .config import Settings
 from .crash import crash_point
@@ -153,9 +153,9 @@ def _ask_model(
 ) -> Decision | None:
     """Returns None if the call could take this issue over its spending cap."""
     key = f"{event['id']}:triage"
-    saved = conn.execute("select answer from model_calls where key = %s", (key,)).fetchone()
+    saved = spending.saved(conn, key)
     if saved:
-        return Decision.model_validate(saved["answer"])
+        return Decision.model_validate(saved)
 
     known = conn.execute(
         """select issue_number as number, title, state from work_items
@@ -163,29 +163,22 @@ def _ask_model(
         (event["repo"], item["issue_number"]),
     ).fetchall()
     prompt = build_prompt(item, event, known)
-    if item["spent_usd"] + worst_case_cost(settings, prompt) > settings.max_usd_per_issue:
+    if not spending.fits(conn, settings, item["id"], worst_case_cost(settings, prompt)):
         return None
 
     with tracer.start_as_current_span("caretaker.model_call") as span:
         answer = model.triage(event["dedupe_key"], prompt)
         span.set_attribute("caretaker.cost_usd", float(answer.cost_usd))
-    with conn.transaction():
-        # A failed answer is stored under its own key: it was paid for, but must not be reused.
-        conn.execute(
-            """insert into model_calls (key, inbox_id, answer, error, cost_usd)
-               values (%s, %s, %s, %s, %s) on conflict (key) do nothing""",
-            (
-                key if answer.decision else f"{key}:failed:{event['attempts']}",
-                event["id"],
-                Jsonb(answer.decision.model_dump()) if answer.decision else None,
-                answer.error,
-                answer.cost_usd,
-            ),
-        )
-        conn.execute(
-            "update work_items set spent_usd = spent_usd + %s where id = %s",
-            (answer.cost_usd, item["id"]),
-        )
+    spending.record(
+        conn,
+        key=key,
+        attempt=event["attempts"],
+        inbox_id=event["id"],
+        work_item_id=item["id"],
+        answer=answer.decision.model_dump() if answer.decision else None,
+        error=answer.error,
+        cost_usd=answer.cost_usd,
+    )
     if answer.decision is None:
         raise ModelFailed(answer.error)
     return answer.decision
@@ -207,6 +200,8 @@ def _apply(
             return _on_approval(conn, event)
         case "follow_up":
             return _on_follow_up(conn, event)
+        case "investigation_finished":
+            return _on_investigation_finished(conn, settings, event)
         case "ci_finished":
             return _on_ci_finished(conn, settings, event)
         case "weekly_summary":
@@ -214,11 +209,16 @@ def _apply(
     raise ValueError(f"unknown event kind {event['kind']}")
 
 
-def _drop_plans(conn: Conn, item_id: int) -> None:
-    """New activity makes older drafts and reminders out of date."""
+def _drop_plans(conn: Conn, item_id: int, *, keep_findings: bool = False) -> None:
+    """New activity makes older drafts and reminders out of date.
+
+    A finding still holds after a "thanks", so keep_findings spares investigations and reports.
+    """
+    spared = "report" if keep_findings else ""
     conn.execute(
-        "update approvals set status = 'superseded' where work_item_id = %s and status = 'pending'",
-        (item_id,),
+        """update approvals set status = 'superseded'
+           where work_item_id = %s and status = 'pending' and purpose <> %s""",
+        (item_id, spared),
     )
     conn.execute(
         "update timers set status = 'cancelled' where work_item_id = %s and status = 'waiting'",
@@ -227,9 +227,15 @@ def _drop_plans(conn: Conn, item_id: int) -> None:
     # attempts > 0 means it may already be on GitHub, so it is left to finish.
     conn.execute(
         """update outbox set status = 'cancelled'
-           where work_item_id = %s and status = 'pending' and attempts = 0""",
-        (item_id,),
+           where work_item_id = %s and status = 'pending' and attempts = 0 and purpose <> %s""",
+        (item_id, spared),
     )
+    if not keep_findings:
+        conn.execute(
+            """update investigations set status = 'cancelled'
+               where work_item_id = %s and status in ('pending', 'finished')""",
+            (item_id,),
+        )
 
 
 def _set_state(conn: Conn, item_id: int, state: str) -> None:
@@ -287,16 +293,25 @@ def _on_issue_activity(
         # A bystander's "+1" must not cancel a question, a reminder or an investigation.
         return Outcome("stayed_quiet", d.reason)
 
-    _drop_plans(conn, item["id"])
+    finding = conn.execute(
+        """select 1 from approvals
+           where work_item_id = %s and status = 'pending' and purpose = 'report'""",
+        (item["id"],),
+    ).fetchone()
+    _drop_plans(conn, item["id"], keep_findings=d.action == "stay_quiet")
     conn.execute("update work_items set nudges = 0 where id = %s", (item["id"],))
     if d.action in ("ask_reporter", "reply") and d.reply and d.reply.strip():
         purpose = "question" if d.action == "ask_reporter" else "reply"
         _ask_approval(conn, event, item["id"], purpose, d.reply.strip(), d.reason)
         return Outcome("asked_approval", d.reason)
     if d.action == "investigate":
+        conn.execute(
+            "insert into investigations (inbox_id, work_item_id) values (%s, %s)",
+            (event["id"], item["id"]),
+        )
         _set_state(conn, item["id"], "needs_investigation")
         return Outcome("queued_investigation", d.reason)
-    if item["state"] not in ("needs_investigation", "closed"):
+    if not finding and item["state"] not in ("needs_investigation", "reproduced", "closed"):
         _set_state(conn, item["id"], "quiet")
     return Outcome("stayed_quiet", d.reason)
 
@@ -331,7 +346,8 @@ def _on_approval(conn: Conn, event: dict) -> Outcome:
         return Outcome("out_of_date", "The thread moved on before the draft was approved.")
     status = "approved" if p["approve"] else "rejected"
     conn.execute("update approvals set status = %s where id = %s", (status, approval["id"]))
-    _set_state(conn, approval["work_item_id"], "quiet")
+    found = p["approve"] and approval["purpose"] == "report"
+    _set_state(conn, approval["work_item_id"], "reproduced" if found else "quiet")
     if not p["approve"]:
         return Outcome("rejected", "The maintainer rejected the draft.")
     conn.execute(
@@ -365,6 +381,30 @@ def _on_follow_up(conn: Conn, event: dict) -> Outcome:
     )
     _ask_approval(conn, event, item["id"], "nudge", draft, "The reporter hasn't replied.")
     return Outcome("asked_approval", "The reporter hasn't replied.")
+
+
+def _on_investigation_finished(conn: Conn, settings: Settings, event: dict) -> Outcome:
+    found = conn.execute(
+        """update investigations set status = 'reported'
+           where id = %s and status = 'finished' returning result, work_item_id""",
+        (event["payload"]["investigation_id"],),
+    ).fetchone()
+    if not found:
+        return Outcome("out_of_date", "The thread moved on before the investigation ended.")
+    result, item_id = found["result"], found["work_item_id"]
+    if result["outcome"] == "reproduced":
+        reason = "A test fails because of this. Check that it fails for the right reason."
+        _ask_approval(conn, event, item_id, "report", reports.comment(result), reason)
+        return Outcome("asked_approval", reason)
+    if result["outcome"] == "not_reproduced" and result["summary"]:
+        reason = "The bug could not be reproduced from the report."
+        _ask_approval(conn, event, item_id, "question", result["summary"], reason)
+        return Outcome("asked_approval", reason)
+    _set_state(conn, item_id, "quiet")
+    reason = f"The investigation gave up: {result['summary']}."
+    if not _note(conn, settings, event, f"{event['subject'].split('/')[-1]}: {reason}"):
+        return Outcome("stayed_quiet", reason)
+    return Outcome("told_maintainer", reason)
 
 
 def _on_ci_finished(conn: Conn, settings: Settings, event: dict) -> Outcome:

@@ -13,7 +13,7 @@ import psycopg
 from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
-from . import approvals, outbox, replay, telemetry, timers, worker
+from . import approvals, investigator, outbox, replay, sandbox, telemetry, timers, worker
 from .clock import RealClock
 from .config import Settings
 from .db import connect, migrate
@@ -30,6 +30,10 @@ def main() -> None:
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("api", help="receive webhooks and approvals")
     sub.add_parser("worker", help="handle events and timers")
+    sub.add_parser("investigator", help="reproduce bugs in a sandbox (needs Docker)")
+    p = sub.add_parser("sandbox", help="build the sandbox image for a repo you have checked out")
+    p.add_argument("repo", help="owner/name on GitHub")
+    p.add_argument("checkout", type=Path)
     sub.add_parser("outbox", help="post approved comments")
     sub.add_parser("approvals", help="list drafts waiting for you")
     for name in ("approve", "reject"):
@@ -49,6 +53,11 @@ def main() -> None:
             _api(settings)
         case "worker":
             _worker(settings)
+        case "investigator":
+            _investigator(settings)
+        case "sandbox":
+            commit = sandbox.build(args.repo, args.checkout)
+            print(f"Built {sandbox.image_name(args.repo)} from commit {commit[:10]}")
         case "outbox":
             _outbox(settings)
         case "approvals":
@@ -78,9 +87,23 @@ def _api(settings: Settings) -> None:
     uvicorn.run(create_app(settings), host=host, port=int(os.environ.get("PORT", "8000")))
 
 
-def _worker(settings: Settings) -> None:
+def _refuse_write_token() -> None:
     if os.environ.get("GITHUB_WRITE_TOKEN"):
-        sys.exit("The worker reads untrusted text, so it must not be given GITHUB_WRITE_TOKEN")
+        sys.exit("This process reads untrusted text, so it must not be given GITHUB_WRITE_TOKEN")
+
+
+def _investigator(settings: Settings) -> None:
+    _refuse_write_token()
+    telemetry.setup("investigator")
+    clock, model = RealClock(), investigator.ClaudeInvestigator(settings)
+    with connect(settings.database_url) as conn:
+        migrate(conn)
+        investigator.setup(conn)
+        _forever(lambda: investigator.run_once(conn, settings, clock, model, sandbox.DockerSandbox))
+
+
+def _worker(settings: Settings) -> None:
+    _refuse_write_token()
     telemetry.setup("worker")
     clock, model = RealClock(), ClaudeModel(settings)
     with connect(settings.database_url) as conn:
@@ -151,7 +174,7 @@ def _replay(settings: Settings, path: Path, day_seconds: float) -> int:
 
     def show(r: dict) -> None:
         print(f"{r['happened_at']:%a %d %b %H:%M}  {r['subject'].split('/')[-1]:<16}", end=" ")
-        print(f"{r['kind']:<17} {r['outcome'] or r['status']:<21} {r['reason'] or ''}", flush=True)
+        print(f"{r['kind']:<23} {r['outcome'] or r['status']:<21} {r['reason'] or ''}", flush=True)
 
     try:
         admin = connect(settings.database_url)

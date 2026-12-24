@@ -20,6 +20,8 @@ class Settings:
     max_usd_per_issue: Decimal = Decimal("0.50")
     follow_up_after: timedelta = timedelta(days=7)
     lease_seconds: float = 120
+    # Renewed before every step, so it only has to outlast one model call or test run.
+    investigation_lease_seconds: float = 300
     max_attempts: int = 5
 
     @classmethod

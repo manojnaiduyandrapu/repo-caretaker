@@ -12,6 +12,7 @@ from repo_caretaker import ingest
 from repo_caretaker.clock import ReplayClock
 from repo_caretaker.config import Settings
 from repo_caretaker.db import connect, migrate
+from repo_caretaker.sandbox import TestRun
 from repo_caretaker.triage import Answer, Decision
 
 REPO = "me/lib"
@@ -30,6 +31,35 @@ class StubModel:
         self.calls += 1
         self.prompts.append(prompt)
         return self.answer
+
+
+TEST = "def test_x():\n    assert False\n"
+STEPS = [
+    {"read_file": {"path": "lib.py"}},
+    {"run_test": {"code": TEST}},
+    {"finish": {"outcome": "reproduced", "summary": "It breaks in lib.py."}},
+]
+
+
+class FakeSandbox:
+    """Returns the given results in order, then keeps repeating the last one."""
+
+    commit = "abc1234567890"
+
+    def __init__(self, *results):
+        self.results = list(results) or ["failed"]
+        self.runs = 0
+
+    def list_files(self):
+        return ["lib.py"]
+
+    def read_file(self, path):
+        return "x = 1" if path == "lib.py" else None
+
+    def run_test(self, code):
+        result = self.results[min(self.runs, len(self.results) - 1)]
+        self.runs += 1
+        return TestRun(result, f"1 {result}")
 
 
 def decision(**changes) -> Decision:

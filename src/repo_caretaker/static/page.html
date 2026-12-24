@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Drafts to approve</title>
+<link rel="stylesheet" href="/page.css">
+<main>
+  <h1>Drafts to approve</h1>
+  <form id="login">
+    <label>Admin token <input id="token" type="password" autocomplete="current-password" required></label>
+    <button>Open</button>
+  </form>
+  <p id="message" role="status"></p>
+  <div id="drafts"></div>
+</main>
+<template id="draft">
+  <article>
+    <h2></h2>
+    <p class="why"></p>
+    <textarea aria-label="Comment to post"></textarea>
+    <button class="approve">Approve and post</button>
+    <button class="reject">Reject</button>
+  </article>
+</template>
+<script src="/page.js"></script>
+</html>
