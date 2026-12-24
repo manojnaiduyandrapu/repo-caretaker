@@ -14,9 +14,9 @@ class Settings:
     allowed_repos: frozenset[str] = frozenset()
     # An issue in the owner's repo where the agent leaves notes for them. 0 turns notes off.
     control_issue: int = 0
-    model: str = "claude-opus-5-6"
-    input_usd_per_mtok: Decimal = Decimal("4")
-    output_usd_per_mtok: Decimal = Decimal("20")
+    model: str = "claude-sonnet-5-6"
+    input_usd_per_mtok: Decimal = Decimal("2")
+    output_usd_per_mtok: Decimal = Decimal("10")
     max_usd_per_issue: Decimal = Decimal("0.50")
     follow_up_after: timedelta = timedelta(days=7)
     lease_seconds: float = 120

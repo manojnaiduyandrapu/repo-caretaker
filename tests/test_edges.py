@@ -81,5 +81,5 @@ def test_claude_answers(monkeypatch, stop_reason, text, usable):
     monkeypatch.setattr(model._client.messages, "create", create)
     answer = model.triage("k", "{}")
     assert (answer.decision is not None) == usable
-    assert answer.cost_usd == Decimal("0.006")  # paid for either way
+    assert answer.cost_usd == Decimal("0.003")  # paid for either way
     json.dumps(seen["output_config"])

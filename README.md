@@ -2,7 +2,7 @@
 
 An always-on agent that looks after a GitHub repo. It sleeps until something happens, does one short piece of work, and asks before it says anything in public.
 
-> **Status: work in progress.** The always-on core works and is tested. The background investigation (reproducing bugs in a sandbox) is not built yet, and model quality has not been measured yet.
+> **Status: work in progress.** The always-on core works and is tested. The background investigation (reproducing bugs in a sandbox) is not built yet. First quality results are in [caretaker-evals](https://github.com/manojnaiduyandrapu/caretaker-evals).
 
 ## Try it
 
@@ -73,7 +73,7 @@ docker compose run --rm worker status
 
 ## Known limits
 
-- The live path has been tested against canned Claude and GitHub responses only, not the real services yet.
+- The Claude call has been run for real in the evals. Posting to GitHub has only been tested against canned responses.
 - A comment could still be posted twice if GitHub accepts it but doesn't list it by the time of the retry.
 - Edits to an issue are ignored. Only new issues, new comments and closing count.
 - Issues that need investigation are only marked for now.
