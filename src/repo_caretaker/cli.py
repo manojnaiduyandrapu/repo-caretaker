@@ -169,6 +169,7 @@ def _status(settings: Settings) -> None:
 def _replay(settings: Settings, path: Path, day_seconds: float) -> int:
     """Runs in a throwaway database, so it can never touch real data."""
     logging.getLogger().setLevel(logging.WARNING)
+    telemetry.setup("replay")
     scenario = replay.load(path)
     name = f"replay_{uuid.uuid4().hex[:12]}"
 

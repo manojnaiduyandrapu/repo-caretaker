@@ -89,6 +89,8 @@ uv run caretaker sandbox your-name/your-repo ../your-repo    # again whenever th
 GITHUB_WRITE_TOKEN= uv run --env-file .env caretaker investigator    # refuses to start with the write token
 ```
 
+To see what the agent did and why, run the receiver from [agent-wakelog](https://github.com/manojnaiduyandrapu/agent-wakelog) and set `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318` for each process. Any OpenTelemetry backend works too. Prompts and answers are never put in traces, but the one-sentence reasons and the draft summaries are.
+
 ## Known limits
 
 - Real GitHub use so far is one issue and one comment. The webhook for it was delivered by hand, because the API was not reachable from the internet.

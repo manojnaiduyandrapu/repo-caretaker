@@ -20,13 +20,12 @@ from langgraph.graph import END, START, StateGraph
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from . import ingest, spending
+from . import ingest, spending, telemetry
 from .clock import Clock
 from .config import Settings
 from .crash import crash_point
 from .db import Conn, connect
 from .sandbox import NoSandbox, Sandbox
-from .telemetry import tracer
 from .triage import trim_thread
 
 log = logging.getLogger(__name__)
@@ -136,15 +135,20 @@ def run_once(
                where status = 'pending' and retry_at <= now()
                  and (lease_until is null or lease_until < now())
                order by id limit 1 for update skip locked)
-           returning i.*, w.repo, w.issue_number, e.dedupe_key""",
+           returning i.*, w.repo, w.issue_number, e.dedupe_key, e.happened_at""",
         (uuid.uuid4(), settings.investigation_lease_seconds),
     ).fetchone()
     if job is None:
         return False
 
     subject = f"{job['repo']}#{job['issue_number']}"
-    with tracer.start_as_current_span("caretaker.investigation") as span:
-        span.set_attributes({"caretaker.subject": subject, "caretaker.attempt": job["attempts"]})
+    with telemetry.wake_up(
+        conn,
+        subject,
+        "investigation",
+        happened_at=job["happened_at"],
+        attempt=job["attempts"],
+    ) as span:
         try:
             if job["attempts"] > settings.max_attempts:
                 result = _gave_up(f"it kept failing: {job['last_error'] or 'the process died'}")
@@ -154,12 +158,13 @@ def run_once(
                 except NoSandbox:
                     result = _gave_up("no sandbox image has been built for this repo")
             _finish(conn, clock, job, result)
-            span.set_attribute("caretaker.outcome", result["outcome"])
+            telemetry.outcome(span, result["outcome"], result["summary"])
             log.info("%s investigation -> %s", subject, result["outcome"])
         except Stopped:
+            telemetry.outcome(span, "stopped", "Cancelled, or taken over by another process.")
             log.info("%s: investigation %s was stopped", subject, job["id"])
         except Exception as e:
-            span.record_exception(e)
+            telemetry.failed(span, e)
             log.exception("%s: investigation %s failed", subject, job["id"])
             conn.execute(
                 """update investigations set lease_token = null, lease_until = null,
@@ -227,9 +232,9 @@ def _investigate(
             if not spending.fits(conn, settings, job["work_item_id"], worst):
                 limit = settings.max_usd_per_issue
                 return {"result": _gave_up(f"the next model call could pass the ${limit} limit")}
-            with tracer.start_as_current_span("caretaker.model_call") as span:
+            with telemetry.model_call(settings.model) as span:
                 turn = model.next_turn(job["dedupe_key"], state["messages"])
-                span.set_attribute("caretaker.cost_usd", float(turn.cost_usd))
+                span.set_attribute("wakelog.cost_usd", float(turn.cost_usd))
             spending.record(
                 conn,
                 key=key,
@@ -255,8 +260,7 @@ def _investigate(
         update: State = {}
         replies = []
         for call in calls:
-            with tracer.start_as_current_span("caretaker.tool") as span:
-                span.set_attribute("caretaker.tool", call["name"])
+            with telemetry.tool(call["name"]):
                 text = _use_tool(sandbox, call, update, state.get("evidence"))
             replies.append({"type": "tool_result", "tool_use_id": call["id"], "content": text})
         crash_point("after_tool")
@@ -381,6 +385,7 @@ class ClaudeInvestigator:
             tokens_in * self._settings.input_usd_per_mtok
             + u.output_tokens * self._settings.output_usd_per_mtok
         ) / 1_000_000
+        telemetry.record_response(response, cost)
         # Any other stop can leave a half-written tool call, which must not run.
         if response.stop_reason not in ("tool_use", "end_turn") or not response.content:
             return Turn(None, cost, f"model stopped early: {response.stop_reason}")

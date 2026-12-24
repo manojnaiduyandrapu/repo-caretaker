@@ -10,12 +10,11 @@ from dataclasses import dataclass
 
 from psycopg.types.json import Jsonb
 
-from . import reports, spending, timers
+from . import reports, spending, telemetry, timers
 from .clock import Clock
 from .config import Settings
 from .crash import crash_point
 from .db import Conn
-from .telemetry import tracer
 from .triage import Decision, Model, build_prompt, worst_case_cost
 
 log = logging.getLogger(__name__)
@@ -41,22 +40,22 @@ def run_once(conn: Conn, settings: Settings, model: Model) -> bool:
     if event is None:
         return False
     crash_point("after_claim")
-    with tracer.start_as_current_span("caretaker.wake_up") as span:
-        span.set_attributes(
-            {
-                "caretaker.subject": event["subject"],
-                "caretaker.event": event["kind"],
-                "caretaker.attempt": event["attempts"],
-            }
-        )
+    with telemetry.wake_up(
+        conn,
+        event["subject"],
+        event["kind"],
+        happened_at=event["happened_at"],
+        attempt=event["attempts"],
+    ) as span:
         try:
             outcome = _handle(conn, settings, model, event)
-            span.set_attribute("caretaker.outcome", outcome.name)
+            telemetry.outcome(span, outcome.name, outcome.reason)
             log.info("%s %s -> %s", event["subject"], event["kind"], outcome.name)
         except LostLease:
+            telemetry.outcome(span, "lost_lease", "Another worker took this event over.")
             log.warning("%s: another worker took over event %s", event["subject"], event["id"])
         except Exception as e:
-            span.record_exception(e)
+            telemetry.failed(span, e)
             log.exception("%s: event %s failed", event["subject"], event["id"])
             _record_failure(conn, settings, event, e)
     return True
@@ -166,9 +165,9 @@ def _ask_model(
     if not spending.fits(conn, settings, item["id"], worst_case_cost(settings, prompt)):
         return None
 
-    with tracer.start_as_current_span("caretaker.model_call") as span:
+    with telemetry.model_call(settings.model) as span:
         answer = model.triage(event["dedupe_key"], prompt)
-        span.set_attribute("caretaker.cost_usd", float(answer.cost_usd))
+        span.set_attribute("wakelog.cost_usd", float(answer.cost_usd))
     spending.record(
         conn,
         key=key,

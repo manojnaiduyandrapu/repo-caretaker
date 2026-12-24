@@ -37,6 +37,7 @@ def replay_settings(base: Settings, scenario: dict) -> Settings:
         webhook_secret=SECRET,
         allowed_repos=frozenset({scenario["repo"]}),
         control_issue=scenario["control_issue"],
+        model="scripted",  # so no trace claims a real model answered
     )
 
 

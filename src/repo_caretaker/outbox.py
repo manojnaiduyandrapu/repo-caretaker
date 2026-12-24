@@ -7,14 +7,13 @@ retry looks for that marker before posting again.
 import logging
 import uuid
 
-from . import timers
+from . import telemetry, timers
 from .clock import Clock
 from .config import Settings
 from .crash import crash_point
 from .db import Conn
 from .github import GitHub, PermanentError
 from .ingest import MARKER
-from .telemetry import tracer
 
 log = logging.getLogger(__name__)
 
@@ -35,13 +34,14 @@ def send_once(conn: Conn, settings: Settings, clock: Clock, github: GitHub) -> b
         return False
 
     marker = f"{MARKER}{row['marker']} -->"
-    with tracer.start_as_current_span("caretaker.send_comment") as span:
-        span.set_attributes(
-            {
-                "caretaker.subject": f"{row['repo']}#{row['issue_number']}",
-                "caretaker.attempt": row["attempts"],
-            }
-        )
+    subject = f"{row['repo']}#{row['issue_number']}"
+    with telemetry.wake_up(
+        conn,
+        subject,
+        "send_comment",
+        happened_at=row["created_at"],
+        attempt=row["attempts"],
+    ) as span:
         try:
             if row["repo"] not in settings.allowed_repos:
                 raise PermanentError("repo is not on the allow list")
@@ -55,8 +55,9 @@ def send_once(conn: Conn, settings: Settings, clock: Clock, github: GitHub) -> b
                 comment_id = github.post_comment(row["repo"], row["issue_number"], body)
             crash_point("after_post")
             _mark_sent(conn, settings, clock, row, comment_id)
+            telemetry.outcome(span, "sent", f"The {row['purpose']} is on GitHub.")
         except Exception as e:
-            span.record_exception(e)
+            telemetry.failed(span, e)
             log.exception("comment %s failed", row["id"])
             dead = isinstance(e, PermanentError) or row["attempts"] >= settings.max_attempts
             conn.execute(

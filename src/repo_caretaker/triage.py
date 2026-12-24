@@ -8,6 +8,7 @@ from typing import Literal, Protocol
 import anthropic
 from pydantic import BaseModel, ValidationError
 
+from . import telemetry
 from .config import Settings
 
 MAX_TOKENS = 4000
@@ -132,6 +133,7 @@ class ClaudeModel:
         )
         usage = response.usage
         cost = _cost(self._settings, usage.input_tokens, usage.output_tokens)
+        telemetry.record_response(response, cost)
         served_by = response.model
         if response.stop_reason != "end_turn":
             error = f"model stopped early: {response.stop_reason}"

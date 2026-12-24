@@ -1,0 +1,80 @@
+from types import SimpleNamespace as Obj
+
+import pytest
+from conftest import STEPS, FakeSandbox, StubModel, comment_payload, issue_payload
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+from repo_caretaker import investigator, telemetry, worker
+
+SUBJECT = "me/lib#5"
+
+
+@pytest.fixture
+def spans(monkeypatch):
+    exporter, provider = InMemorySpanExporter(), TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(telemetry, "tracer", provider.get_tracer("test"))
+    return exporter.get_finished_spans
+
+
+def test_wake_ups_are_separate_traces_linked_in_order(conn, settings, clock, send, spans):
+    investigator.setup(conn)
+    send(issue_payload(), delivery="inv")
+    worker.run_once(conn, settings, StubModel(action="investigate", reply=None))
+    scripted = investigator.ScriptedInvestigator({"github:inv": STEPS})
+    investigator.run_once(conn, settings, clock, scripted, lambda _: FakeSandbox())
+    worker.run_once(conn, settings, StubModel())
+
+    wakes = [s for s in spans() if "wakelog.trigger" in s.attributes]
+    assert [(s.attributes["wakelog.trigger"], s.attributes["wakelog.outcome"]) for s in wakes] == [
+        ("issue_opened", "queued_investigation"),
+        ("investigation", "reproduced"),
+        ("investigation_finished", "asked_approval"),
+    ]
+    assert all(s.parent is None for s in wakes)
+    before = [link.context.span_id for s in wakes[1:] for link in s.links]
+    assert before == [s.context.span_id for s in wakes[:-1]]
+
+    # LangGraph runs the steps in its own way. They must still belong to the investigation.
+    steps = [s for s in spans() if s.context.trace_id == wakes[1].context.trace_id][:-1]
+    assert [s.name for s in steps if s.name.startswith("execute_tool")] == [
+        "execute_tool read_file",
+        "execute_tool run_test",
+        "execute_tool finish",
+    ]
+    assert {s.attributes["gen_ai.conversation.id"] for s in steps} == {SUBJECT}
+
+
+def test_a_failure_shows_its_type_but_not_the_text(conn, settings, send, spans):
+    class Broken:
+        def triage(self, event_key, prompt):
+            raise ValueError(prompt)
+
+    send(issue_payload(body="private words"))
+    worker.run_once(conn, settings, Broken())
+    assert [s.attributes["error.type"] for s in spans()] == ["ValueError", "ValueError"]
+    assert not any("private words" in s.to_json() for s in spans())
+
+
+def test_issue_text_is_never_in_a_trace(conn, settings, send, spans):
+    send(issue_payload(body="private words"))
+    send(comment_payload("more private words"), event="issue_comment")
+    while worker.run_once(conn, settings, StubModel()):
+        pass
+    assert len(spans()) == 4
+    assert not any("private words" in s.to_json() for s in spans())
+
+
+def test_cached_tokens_are_part_of_the_total(spans):
+    usage = Obj(
+        input_tokens=10,
+        output_tokens=5,
+        cache_read_input_tokens=100,
+        cache_creation_input_tokens=1000,
+    )
+    message = Obj(usage=usage, model="m", stop_reason="end_turn")
+    with telemetry.model_call("m"):
+        telemetry.record_response(message, 0)
+    assert spans()[0].attributes["gen_ai.usage.input_tokens"] == 1110
