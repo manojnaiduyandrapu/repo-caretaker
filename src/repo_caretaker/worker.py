@@ -414,9 +414,9 @@ def _on_investigation_finished(conn: Conn, settings: Settings, event: dict) -> O
         return Outcome("asked_approval", reason)
     _set_state(conn, item_id, "quiet")
     reason = f"The investigation gave up: {result['summary']}."
-    if not _note(conn, settings, event, f"{event['subject'].split('/')[-1]}: {reason}"):
-        return Outcome("stayed_quiet", reason)
-    return Outcome("told_maintainer", reason)
+    noted = _note(conn, settings, event, f"{event['subject'].split('/')[-1]}: {reason}")
+    # The reason can hold an error message that quotes the issue. This one ends up in a trace.
+    return Outcome("told_maintainer" if noted else "stayed_quiet", "The investigation gave up.")
 
 
 def _on_ci_finished(conn: Conn, settings: Settings, event: dict) -> Outcome:

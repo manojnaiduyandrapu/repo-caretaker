@@ -88,6 +88,24 @@ def test_a_failure_shows_its_type_but_not_the_text(conn, settings, send, spans):
     assert not any("private words" in s.to_json() for s in spans())
 
 
+def test_an_investigation_that_keeps_failing_does_not_leak_the_text(
+    conn, settings, clock, send, spans
+):
+    class Broken:
+        def next_turn(self, event_key, messages):
+            raise ValueError(messages[0]["content"])
+
+    investigator.setup(conn)
+    send(issue_payload(body="private words"))
+    worker.run_once(conn, settings, StubModel(action="investigate", reply=None))
+    while investigator.run_once(conn, settings, clock, Broken(), lambda _: FakeSandbox()):
+        conn.execute("update investigations set retry_at = now()")
+    worker.run_once(conn, settings, StubModel())
+    outcomes = [s.attributes.get("wakelog.outcome") for s in spans()]
+    assert outcomes[-2:] == ["gave_up", "told_maintainer"]
+    assert not any("private words" in s.to_json() for s in spans())
+
+
 def test_issue_text_is_never_in_a_trace(conn, settings, send, spans):
     send(issue_payload(body="private words"))
     send(comment_payload("more private words"), event="issue_comment")

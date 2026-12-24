@@ -158,7 +158,10 @@ def run_once(
                 except NoSandbox:
                     result = _gave_up("no sandbox image has been built for this repo")
             _finish(conn, clock, job, result)
-            telemetry.outcome(span, result["outcome"], result["summary"])
+            # last_error can quote the issue, so it goes to the maintainer but not into a trace.
+            worn_out = job["attempts"] > settings.max_attempts
+            reason = "It kept failing." if worn_out else result["summary"]
+            telemetry.outcome(span, result["outcome"], reason)
             log.info("%s investigation -> %s", subject, result["outcome"])
         except Stopped:
             telemetry.outcome(span, "stopped", "Cancelled, or taken over by another process.")
