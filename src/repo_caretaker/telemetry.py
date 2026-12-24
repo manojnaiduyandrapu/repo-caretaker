@@ -4,6 +4,8 @@ Each wake-up is one trace, linked to the one before it about the same issue. The
 ones agent-wakelog reads, and follow the OpenTelemetry GenAI conventions where those have one.
 """
 
+import hashlib
+import json
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -103,10 +105,23 @@ def model_call(model: str) -> Iterator[Span]:
 
 
 @contextmanager
-def tool(name: str) -> Iterator[Span]:
-    attributes = {"gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": name}
+def tool(name: str, args: dict) -> Iterator[Span]:
+    text = json.dumps(args, sort_keys=True, default=str)
+    attributes = {
+        "gen_ai.operation.name": "execute_tool",
+        "gen_ai.tool.name": name,
+        # Shows when the same call is repeated, without showing the call.
+        "wakelog.input_hash": hashlib.sha256(text.encode()).hexdigest()[:16],
+    }
     with _step(f"execute_tool {name}", attributes, SpanKind.INTERNAL) as span:
         yield span
+
+
+def tool_failed(kind: str) -> None:
+    """For a tool that is running and tells the model about a problem instead of raising it."""
+    span = trace.get_current_span()
+    span.set_attribute("error.type", kind)
+    span.set_status(Status(StatusCode.ERROR))
 
 
 def record_response(message, cost_usd: Decimal) -> None:

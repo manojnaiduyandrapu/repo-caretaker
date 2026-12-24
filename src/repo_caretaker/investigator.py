@@ -260,7 +260,7 @@ def _investigate(
         update: State = {}
         replies = []
         for call in calls:
-            with telemetry.tool(call["name"]):
+            with telemetry.tool(call["name"], call["input"]):
                 text = _use_tool(sandbox, call, update, state.get("evidence"))
             replies.append({"type": "tool_result", "tool_use_id": call["id"], "content": text})
         crash_point("after_tool")
@@ -304,16 +304,22 @@ def _use_tool(sandbox: Sandbox, call: dict, update: State, evidence: dict | None
     try:
         args = TOOLS[call["name"]].model_validate(call["input"])
     except (KeyError, ValidationError) as e:
+        telemetry.tool_failed("invalid_call")
         return f"That call was not valid: {type(e).__name__}"
     match args:
         case ReadFile():
             text = sandbox.read_file(args.path)
-            return "There is no such file." if text is None else text or "(empty file)"
+            if text is None:
+                telemetry.tool_failed("no_such_file")
+                return "There is no such file."
+            return text or "(empty file)"
         case RunTest():
             if len(args.code) > MAX_TEST_CHARS:
                 return f"The test is too long. The limit is {MAX_TEST_CHARS} characters."
             run = sandbox.run_test(args.code)
             failed = run.result == "failed"
+            if run.result in ("error", "timeout"):  # the test itself never got an answer
+                telemetry.tool_failed(f"test_{run.result}")
             update["evidence"] = {"test": args.code, "output": run.output} if failed else None
             return f"Result: {run.result}\n\n{run.output}"
         case Finish():

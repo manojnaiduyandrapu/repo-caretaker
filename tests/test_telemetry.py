@@ -6,7 +6,7 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-from repo_caretaker import investigator, telemetry, worker
+from repo_caretaker import approvals, investigator, telemetry, worker
 
 SUBJECT = "me/lib#5"
 
@@ -45,6 +45,36 @@ def test_wake_ups_are_separate_traces_linked_in_order(conn, settings, clock, sen
         "execute_tool finish",
     ]
     assert {s.attributes["gen_ai.conversation.id"] for s in steps} == {SUBJECT}
+
+
+def test_it_records_who_has_to_act_next_and_what_they_decided(conn, settings, clock, send, spans):
+    send(issue_payload())
+    worker.run_once(conn, settings, StubModel())
+    [draft] = approvals.pending(conn)
+    approvals.decide(conn, draft["id"], approve=False, now=clock.now())
+    worker.run_once(conn, settings, StubModel())
+    wakes = [s.attributes for s in spans() if "wakelog.trigger" in s.attributes]
+    assert [w["wakelog.waiting_for"] for w in wakes] == ["approval", "nothing"]
+    assert [w.get("wakelog.verdict") for w in wakes] == [None, "rejected"]
+
+
+def test_tool_problems_and_repeated_calls_are_visible(conn, settings, clock, send, spans):
+    investigator.setup(conn)
+    send(issue_payload(), delivery="inv")
+    worker.run_once(conn, settings, StubModel(action="investigate", reply=None))
+    missing, end = {"read_file": {"path": "gone.py"}}, {"outcome": "gave_up", "summary": "?"}
+    script = [missing, missing, STEPS[1], {"rm": {}}, {"finish": end}]
+    model = investigator.ScriptedInvestigator({"github:inv": script})
+    investigator.run_once(conn, settings, clock, model, lambda _: FakeSandbox("error"))
+    tools = [s.attributes for s in spans() if "gen_ai.tool.name" in s.attributes]
+    assert [t.get("error.type") for t in tools][:4] == [
+        "no_such_file",
+        "no_such_file",
+        "test_error",
+        "invalid_call",
+    ]
+    hashes = [t["wakelog.input_hash"] for t in tools]
+    assert hashes[0] == hashes[1] and len(set(hashes)) == len(hashes) - 1
 
 
 def test_a_failure_shows_its_type_but_not_the_text(conn, settings, send, spans):

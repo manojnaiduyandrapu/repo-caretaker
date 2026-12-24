@@ -18,6 +18,7 @@ from .db import Conn
 from .triage import Decision, Model, build_prompt, worst_case_cost
 
 log = logging.getLogger(__name__)
+VERDICTS = {"sending": "approved", "rejected": "rejected"}
 
 
 class LostLease(Exception):
@@ -50,6 +51,9 @@ def run_once(conn: Conn, settings: Settings, model: Model) -> bool:
         try:
             outcome = _handle(conn, settings, model, event)
             telemetry.outcome(span, outcome.name, outcome.reason)
+            span.set_attribute("wakelog.waiting_for", _waiting_for(conn, event["subject"]))
+            if outcome.name in VERDICTS:
+                span.set_attribute("wakelog.verdict", VERDICTS[outcome.name])
             log.info("%s %s -> %s", event["subject"], event["kind"], outcome.name)
         except LostLease:
             telemetry.outcome(span, "lost_lease", "Another worker took this event over.")
@@ -59,6 +63,15 @@ def run_once(conn: Conn, settings: Settings, model: Model) -> bool:
             log.exception("%s: event %s failed", event["subject"], event["id"])
             _record_failure(conn, settings, event, e)
     return True
+
+
+def _waiting_for(conn: Conn, subject: str) -> str:
+    draft = conn.execute(
+        """select 1 from approvals a join work_items w on w.id = a.work_item_id
+           where a.status = 'pending' and w.repo || '#' || w.issue_number = %s""",
+        (subject,),
+    ).fetchone()
+    return "approval" if draft else "nothing"
 
 
 def _claim(conn: Conn, settings: Settings) -> dict | None:
