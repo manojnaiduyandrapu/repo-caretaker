@@ -65,6 +65,16 @@ The crashes are tested by killing real processes with `SIGKILL`: see [tests/test
 - **Each issue has a spending cap,** checked before a model call using the most that call could cost.
 - **Plain Postgres for the always-on part.** The inbox, timers and outbox are small enough to read in one sitting, which is the point of this project. LangGraph is used only inside an investigation, where saving every step of a loop is what it does well.
 
+## See what it did
+
+![Dashboard with wake-ups, model cost, outcomes and failed tool calls](docs/dashboard.png)
+
+*This agent's code with a simulated model and issues, on the dashboard from [agent-wakelog](https://github.com/manojnaiduyandrapu/agent-wakelog).*
+
+Every wake-up is recorded as an OpenTelemetry trace. agent-wakelog turns them into this dashboard, a timeline per issue (`wakelog timeline`) and alerts (`wakelog check`). Run its receiver and set `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318` for each process. Any other OpenTelemetry backend works too.
+
+Prompts and answers are never put in traces, but the one-sentence reasons and the draft summaries are.
+
 ## Run it on your own repo
 
 ```bash
@@ -89,12 +99,11 @@ uv run caretaker sandbox your-name/your-repo ../your-repo    # again whenever th
 GITHUB_WRITE_TOKEN= uv run --env-file .env caretaker investigator    # refuses to start with the write token
 ```
 
-To see what the agent did and why, run the receiver from [agent-wakelog](https://github.com/manojnaiduyandrapu/agent-wakelog) and set `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318` for each process. `wakelog check` looks for trouble, and there is a dashboard. Any OpenTelemetry backend works too. Prompts and answers are never put in traces, but the one-sentence reasons and the draft summaries are.
-
 ## Known limits
 
 - Real GitHub use so far is one issue and one comment. The webhook for it was delivered by hand, because the API was not reachable from the internet.
 - A comment could still be posted twice if GitHub accepts it but doesn't list it by the time of the retry.
+- The investigator only sees the first 40 KB of a file and the first 300 files of a repo, and the model is not told when something is cut off. It has no search. It has only been measured on a very small library.
 - Edits to an issue are ignored. Only new issues, new comments and closing count.
 - The investigator needs access to Docker, which is powerful. The model never gets that access: it can only read files in the container, run one test file, or finish.
 - Containers share the machine's kernel. For hostile code at scale, a virtual machine per run would be safer.
